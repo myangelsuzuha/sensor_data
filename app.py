@@ -22,271 +22,82 @@ DATA_PATH = Path(__file__).parent / "data" / "sales_data.csv"
 # 1. Load and prepare data
 # ---------------------------------------------------------------------------
 @st.cache_data
-def load_data(path: Path) -> pd.DataFrame:
-    df = pd.read_csv(path, parse_dates=["Date"])
-
-
-    for col in ["Timestamp", "Sensor_ID", "Temperature"]:
-        df[col] = df[col].astype(str)
-
-    # Derived columns
-    df["Month"] = df["Date"].dt.to_period("M").dt.to_timestamp()
-    df["Unit Price"] = (df["Revenue"] / df["Quantity Sold"]).round(2)
+def load_data():
+    df = pd.read_csv("sensor_data.csv")
+    df["Timestamp"] = pd.to_datetime(df["Timestamp"])
+    df["Sensor_ID"] = df["Sensor_ID"].astype(str)
+    df = df.sort_values("Timestamp")
     return df
 
+df = load_data()
 
-def filter_data(df: pd.DataFrame, regions, products, start, end) -> pd.DataFrame:
-    mask = (
-        df["Region"].isin(regions)
-        & df["Product ID"].isin(products)
-        & df["Date"].between(pd.Timestamp(start), pd.Timestamp(end))
-    )
-    return df[mask]
-
-
-def kpi_row(df: pd.DataFrame) -> None:
-    revenue = df["Revenue"].sum()
-    units = int(df["Quantity Sold"].sum())
-    orders = len(df)
-    aov = revenue / orders if orders else 0
-
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Total revenue", f"£{revenue:,.0f}")
-    c2.metric("Units sold", f"{units:,}")
-    c3.metric("Transactions", f"{orders:,}")
-    c4.metric("Avg order value", f"£{aov:,.2f}")
-
-
-df = load_data(DATA_PATH)
-
-# ---------------------------------------------------------------------------
-# 2. Sidebar filters.
-# ---------------------------------------------------------------------------
-st.sidebar.header("Filters")
-
-all_regions = sorted(df["Region"].unique())
-all_products = sorted(df["Product ID"].unique())
-
-regions = st.sidebar.multiselect("Region", all_regions, default=all_regions)
-products = st.sidebar.multiselect("Product", all_products, default=all_products)
-
-date_range = st.sidebar.date_input(
-    "Date range",
-    value=(df["Date"].min().date(), df["Date"].max().date()),
-    min_value=df["Date"].min().date(),
-    max_value=df["Date"].max().date(),
+# Sidebar filters
+st.sidebar.header("Filter Data")
+sensors = sorted(df["Sensor_ID"].unique())
+selected_sensors = st.sidebar.multiselect(
+    "Select Sensor(s)", options=sensors, default=sensors
 )
 
-# While the user is picking, date_input can return only one date.
-if len(date_range) != 2:
-    st.info("Select an end date to apply the date filter.")
-    st.stop()
-start, end = date_range
+filtered_df = df[df["Sensor_ID"].isin(selected_sensors)]
 
-df_f = filter_data(df, regions, products, start, end)
+# KPI Metrics
+col1, col2, col3, col4 = st.columns(4)
+col1.metric("Total Readings", f"{len(filtered_df):,}")
+col2.metric("Average Temp (°C)", f"{filtered_df['Temperature'].mean():.2f}")
+col3.metric("Max Temp (°C)", f"{filtered_df['Temperature'].max():.2f}")
+col4.metric("Min Temp (°C)", f"{filtered_df['Temperature'].min():.2f}")
 
-# Guard against empty selections instead of crashing.
-if df_f.empty:
-    st.warning("No transactions match these filters. Widen your selection.")
-    st.stop()
-
-# ---------------------------------------------------------------------------
-# 3. Page content
-# ---------------------------------------------------------------------------
-st.title("Welcome to Sales Dashboard")
-st.caption(
-    f"Showing {len(df_f)} of {len(df)} transactions · "
-    f"{start:%d %b %Y} to {end:%d %b %Y}"
-)
-
-kpi_row(df_f)
 st.divider()
 
-tab_overview, tab_products, tab_customers, tab_data = st.tabs(
-    ["Overview", "Products", "Customers", "Data"]
+# Chart 1: Time-Series Line Chart
+st.subheader("Temperature Readings Over 24 Hours")
+fig_line = px.line(
+    filtered_df,
+    x="Timestamp",
+    y="Temperature",
+    color="Sensor_ID",
+    markers=True,
+    labels={"Temperature": "Temperature (°C)", "Timestamp": "Time", "Sensor_ID": "Sensor"},
 )
+st.plotly_chart(fig_line, use_container_width=True)
 
-with tab_overview:
-    left, right = st.columns(2)
+# Side-by-side comparison charts
+left_col, right_col = st.columns(2)
 
-    by_region = (
-        df_f.groupby("Region", as_index=False)["Revenue"].sum()
-        .sort_values("Revenue", ascending=False)
+with left_col:
+    # Chart 2: Box Plot (great for exposing the 5°C–48°C outliers)
+    st.subheader("Temperature Distribution & Outliers")
+    fig_box = px.box(
+        filtered_df,
+        x="Sensor_ID",
+        y="Temperature",
+        color="Sensor_ID",
+        labels={"Temperature": "Temperature (°C)", "Sensor_ID": "Sensor"},
     )
-    fig_region = px.bar(
-        by_region, x="Region", y="Revenue", text_auto=".2s",
-        title="Revenue by region", labels={"Revenue": "Revenue (£)"},
+    st.plotly_chart(fig_box, use_container_width=True)
+
+with right_col:
+    # Chart 3: Bar Chart of Average Temperature per Sensor
+    st.subheader("Average Temperature by Sensor")
+    avg_df = filtered_df.groupby("Sensor_ID", as_index=False)["Temperature"].mean()
+    fig_bar = px.bar(
+        avg_df,
+        x="Sensor_ID",
+        y="Temperature",
+        color="Sensor_ID",
+        text_auto=".2f",
+        labels={"Temperature": "Avg Temperature (°C)", "Sensor_ID": "Sensor"},
     )
-    left.plotly_chart(fig_region, width="stretch")
+    st.plotly_chart(fig_bar, use_container_width=True)
 
-    by_month = df_f.groupby("Month", as_index=False)["Revenue"].sum()
-    fig_month = px.line(
-        by_month, x="Month", y="Revenue", markers=True,
-        title="Revenue by month", labels={"Revenue": "Revenue (£)", "Month": ""},
-    )
-    right.plotly_chart(fig_month, width="stretch")
-
-    top_region = by_region.iloc[0]
-    st.markdown(
-        f"**Takeaway:** {top_region['Region']} brings in the most revenue "
-        f"(£{top_region['Revenue']:,.0f}, "
-        f"{top_region['Revenue'] / df_f['Revenue'].sum():.0%} of the selection)."
-    )
-
-with tab_products:
-    by_product = (
-        df_f.groupby("Product ID", as_index=False)
-        .agg(Revenue=("Revenue", "sum"), Units=("Quantity Sold", "sum"))
-        .sort_values("Revenue", ascending=False)
-    )
-    fig_prod = px.bar(
-        by_product, x="Product ID", y="Revenue", hover_data=["Units"],
-        title="Revenue by product", labels={"Revenue": "Revenue (£)"},
-    )
-    st.plotly_chart(fig_prod, width="stretch")
-
-    fig_scatter = px.scatter(
-        df_f, x="Quantity Sold", y="Revenue", color="Region",
-        hover_data=["Product ID", "Unit Price"],
-        title="Comparison of sold quantities and revenue by each region",
-        labels={"Revenue": "Revenue (£)"},
-    )
-    st.plotly_chart(fig_scatter, width="stretch")
-
-    corr = df_f["Quantity Sold"].corr(df_f["Revenue"])
-    st.markdown(
-        f"**Data check:** the correlation between quantity and revenue is "
-        f"{corr:.2f}."
-    )
-
-# with tab_customers:
-#     st.caption(f"Showing top 5 customers")
-#     top5_customers = (
-#         df.groupby("Customer ID")["Revenue"]
-#           .sum()
-#           .sort_values(ascending=False)
-#           .head(5)
-#           .reset_index()
-#     )
-
-#     st.dataframe(top5_customers, use_container_width=True)
-
-
-with tab_customers:
-
-    # ---------- Customer-level summary ----------
-    cust = (
-        df_f.groupby("Customer ID")
-            .agg(Revenue=("Revenue", "sum"),
-                 Orders=("Transaction ID", "count"),
-                 Units=("Quantity Sold", "sum"))
-            .reset_index()
-    )
-    cust["Avg order value"] = (cust["Revenue"] / cust["Orders"]).round(2)
-    # Each customer's most frequent region (used for colour)
-    cust["Main region"] = (
-        df_f.groupby("Customer ID")["Region"]
-            .agg(lambda s: s.value_counts().idxmax())
-            .values
-    )
-
-    # ---------- Top 5 table ----------
-    st.subheader("Top 5 customers by revenue")
-    top5 = cust.sort_values("Revenue", ascending=False).head(5)
-    st.dataframe(
-        top5[["Customer ID", "Revenue", "Orders", "Avg order value"]],
-        hide_index=True,
-        width="stretch",
-        column_config={
-            "Revenue": st.column_config.ProgressColumn(
-                "Revenue", format="£%.0f",
-                min_value=0, max_value=float(cust["Revenue"].max())),
-            "Avg order value": st.column_config.NumberColumn(format="£%.2f"),
-        },
-    )
-
-    st.divider()
-
-    # ---------- Chart 1: Customer segmentation bubble chart ----------
-    med_orders = cust["Orders"].median()
-    med_aov = cust["Avg order value"].median()
-
-    fig_bubble = px.scatter(
-        cust,
-        x="Orders", y="Avg order value",
-        size="Revenue", color="Main region",
-        text="Customer ID",
-        size_max=60,
-        hover_data={"Revenue": ":,.2f", "Units": True},
-        title="Customer segments: how often vs how much",
-        labels={"Orders": "Number of orders",
-                "Avg order value": "Average order value (£)"},
-        template="plotly_white",
-        color_discrete_sequence=px.colors.qualitative.Bold,
-    )
-    fig_bubble.update_traces(textposition="middle center",
-                             textfont=dict(color="white", size=11),
-                             marker=dict(line=dict(width=1, color="white"),
-                                         opacity=0.85))
-    # Median lines split the chart into four segments
-    fig_bubble.add_vline(x=med_orders, line_dash="dash", line_color="grey")
-    fig_bubble.add_hline(y=med_aov, line_dash="dash", line_color="grey")
-    # Segment labels in each corner
-    x_lo, x_hi = cust["Orders"].min(), cust["Orders"].max()
-    y_lo, y_hi = cust["Avg order value"].min(), cust["Avg order value"].max()
-    for x, y, label in [
-        (x_hi, y_hi, "⭐ Champions"),
-        (x_lo, y_hi, "💎 Big spenders"),
-        (x_hi, y_lo, "🔁 Loyal regulars"),
-        (x_lo, y_lo, "🌱 Grow these"),
-    ]:
-        fig_bubble.add_annotation(x=x, y=y, text=f"<b>{label}</b>",
-                                  showarrow=False, opacity=0.6,
-                                  font=dict(size=13))
-    fig_bubble.update_layout(height=520)
-    st.plotly_chart(fig_bubble, width="stretch")
-
-    champions = cust[(cust["Orders"] >= med_orders) &
-                     (cust["Avg order value"] >= med_aov)]["Customer ID"].tolist()
-    st.markdown(
-        f"**Takeaway:** {len(champions)} customer(s) buy often *and* spend above "
-        f"the median per order: {', '.join(champions) or 'none'}. "
-        f"These are the ones to protect with a loyalty offer."
-    )
-
-    st.divider()
-
-    # ---------- Chart 2: Region → Customer sunburst ----------
-    fig_sun = px.sunburst(
-        df_f,
-        path=["Region", "Customer ID"],
-        values="Revenue",
-        color="Region",
-        color_discrete_sequence=px.colors.qualitative.Bold,
-        title="Where does revenue come from? (click a region to zoom in)",
-    )
-    fig_sun.update_traces(
-        textinfo="label+percent parent",
-        insidetextorientation="radial",
-        hovertemplate="<b>%{label}</b><br>Revenue: £%{value:,.0f}"
-                      "<br>Share of parent: %{percentParent:.0%}<extra></extra>",
-    )
-    fig_sun.update_layout(height=560, margin=dict(t=60, l=0, r=0, b=0))
-    st.plotly_chart(fig_sun, width="stretch")
-
-    st.caption("Inner ring = regions · outer ring = each customer's revenue "
-               "within that region. Click the centre to zoom back out.")
-
-
-
-
-with tab_data:
-    st.dataframe(df_f, hide_index=True, width="stretch")
-    st.download_button(
-        "Download filtered data (CSV)",
-        data=df_f.to_csv(index=False).encode("utf-8"),
-        file_name="sales_filtered.csv",
-        mime="text/csv",
-    )
-
-st.caption("Data: sales_data.csv (100 transactions, 2024).")
+# Descriptive paragraph tailored to your actual dataset
+st.subheader("Data Description & Key Findings")
+st.write(
+    """
+    This dataset contains 1,000 temperature readings recorded across 5 sensors (Sensors 1–5) over a 24-hour 
+    period on January 1, 2024. Across all sensors, baseline temperatures remain stable around an overall mean 
+    of 24.94 °C (median 25.00 °C), with Sensor 4 showing the highest average (25.17 °C) and Sensor 2 the lowest 
+    (24.58 °C). While the interquartile range sits tightly between 23.51 °C and 26.28 °C, the time-series and 
+    box plots reveal sharp, isolated anomalies—including sudden drops near 5.75 °C across multiple sensors and 
+    extreme spikes reaching 47.00 °C on Sensor 1 and 48.71 °C on Sensor 4—indicating potential sensor faults 
+    or transient environmental events.
